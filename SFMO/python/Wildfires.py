@@ -61,15 +61,6 @@ LAST_MODIFIED_RE = re.compile(
 # Fields from the API models (neris-api-client 1.6.0). Fixed lists so every
 # column appears in the output even when no incident reports it.
 WEATHER_FIELDS = [
-    "timestamp", "main", "description", "temp", "dew_point", "feels_like",
-    "pressure", "humidity", "temp_min", "temp_max", "heat_index", "windchill",
-    "visibility", "wind_speed", "wind_deg", "cloud_percent", "rain_accum_1h",
-    "snow_vol_1h", "day_part",
-    "air_quality_co", "air_quality_o3", "air_quality_no2", "air_quality_so2",
-    "air_quality_pm2_5", "air_quality_pm10", "air_quality_us_epa_index",
-    "air_quality_gb_defra_index",
-    "pollen_hazel", "pollen_alder", "pollen_birch", "pollen_oak",
-    "pollen_grass", "pollen_mugwort", "pollen_ragweed",
 ]
 
 IA_OUTSIDE_FIRE_FIELDS = [
@@ -79,21 +70,10 @@ IA_OUTSIDE_FIRE_FIELDS = [
     ("acres_burned",             "IA Acres Burned"),
     ("open_burning",             "IA Open Burning"),
     ("minor_involved",           "IA Minor Involved"),
-    ("violated_local_ordinance", "IA Violated Local Ordinance"),
-    ("incident_complexity",      "IA Incident Complexity"),
     ("general_cause",            "IA General Cause"),
     ("cause",                    "IA Cause"),
     ("heat_sources",             "IA Heat Sources"),
-    ("contributing_activities",  "IA Contributing Activities"),
-    ("fuel_group",               "IA Fuel Group"),
-    ("fuel_arrangement",         "IA Fuel Arrangement"),
-    ("fuel_size",                "IA Fuel Size"),
-    ("fuel_distribution",        "IA Fuel Distribution"),
-    ("relative_position",        "IA Relative Position"),
-    ("fire_aspect",              "IA Fire Aspect"),
-    ("rate_of_spread",           "IA Rate of Spread"),
-    ("elevation",                "IA Elevation"),
-    ("flame_length",             "IA Flame Length"),
+    ("fuel_distribution",        "IA Fuel Distribution")
 ]
 
 
@@ -515,21 +495,33 @@ def incident_row(inc, dept_name):
     fire     = inc.get("fire_detail") or {}
     loc_det  = fire.get("location_detail") or {}
     outside  = loc_det if loc_det.get("type") == "OUTSIDE" else {}
-    weather  = inc.get("weather") or {}
     casualties = inc.get("casualty_rescues") or []
     ff_casualties = [c.get("casualty") for c in casualties if c.get("type","")=="FF"]
     exposures = inc.get("exposures") or []
-    ext_exp = [e for e in exposures if e.get("location_detail").get("item_type","")=="STRUCTURE"]
-    int_exp = [e for e in exposures if e.get("location_detail").get("type")=="INTERNAL_EXPOSURE"]
-    threatened = [e for e in int_exp if (
+    threatened_residential = [e for e in exposures if (
         e.get("damage_type")=="NO_DAMAGE" or
         e.get("damage_type")=="MINOR_DAMAGE" or 
         e.get("damage_type")=="MODERATE_DAMAGE" or
-        e.get("damage_type")=="AFFECTED")]
-    destroyed = [e for e in int_exp if (
-            e.get("damage_type")=="INACCESSIBLE" or
-            e.get("damage_type")=="MAJOR_DAMAGE")]
-
+        e.get("damage_type")=="AFFECTED") and
+        e.get("place_type") =="RESIDENCE"]
+    threatened_other = [e for e in exposures if (
+        e.get("damage_type")=="NO_DAMAGE" or
+        e.get("damage_type")=="MINOR_DAMAGE" or 
+        e.get("damage_type")=="MODERATE_DAMAGE" or
+        e.get("damage_type")=="AFFECTED") and
+        e.get("place_type") !="RESIDENCE" and (
+        e.get("location_detail").get("type") =="INTERNAL_EXPOSURE" or
+        e.get("location_detail").get("item_type") == "STRUCTURE")]
+    destroyed_residential = [e for e in exposures if (
+        e.get("damage_type")=="INACCESSIBLE" or
+        e.get("damage_type")=="MAJOR_DAMAGE") and
+        e.get("place_type") =="RESIDENCE"] 
+    destroyed_other = [e for e in exposures if (
+        e.get("damage_type")=="INACCESSIBLE" or
+        e.get("damage_type")=="MAJOR_DAMAGE") and
+        e.get("place_type") !="RESIDENCE" and (
+        e.get("location_detail").get("type") =="INTERNAL_EXPOSURE" or
+        e.get("location_detail").get("item_type") == "STRUCTURE")]
 
     row = {
         "Incident NERIS ID":        inc.get("neris_id", ""),
@@ -540,6 +532,7 @@ def incident_row(inc, dept_name):
         "Call Create":              dispatch.get("call_create", ""),
         "Fire Under Control":       (dispatch.get("tactic_timestamps") or {}).get("fire_under_control",""),
         "Fire Knocked Down":        (dispatch.get("tactic_timestamps") or {}).get("fire_knocked_down",""),
+        "Dispatch Clear":           dispatch.get("incident_clear",""),
         "Incident Status":          (inc.get("incident_status") or {}).get("status", ""),
         "Last Modified":            inc.get("last_modified", ""),
         "Incident Type 1":          type_codes[0] if len(type_codes) > 0 else "",
@@ -549,33 +542,22 @@ def incident_row(inc, dept_name):
         "Outside Fire Type(s)":     "||".join(c for c in type_codes if c.startswith(OUTSIDE_FIRE_PREFIX)),
         "Nonfatal Injuries":        len([inj for inj in ff_casualties if inj.get("injury_or_noninjury").get("type") == "INJURED_NONFATAL"]),
         "Fatal Injuries":           len([inj for inj in ff_casualties if inj.get("injury_or_noninjury").get("type") == "INJURED_FATAL"]),
-        "External Exposures":       len(ext_exp),
-        "Internal Exposures":       len(int_exp),
-        "Threatened":               len(threatened),
-        "Destroyed":                len(destroyed)
+        "ResidencesThreatened":     len(threatened_residential),
+        "ResidencesDestroyed":      len(destroyed_residential),
+        "OtherStructuresThreatened":len(threatened_other),
+        "OtherStructuresDestroyed": len(destroyed_other)
     }
     row.update(location_columns(inc))
     row.update({
         "Location Use Type":        use.get("use_type", ""),
         "Location Secondary Use":   use.get("secondary_use", ""),
-        "Location In Use":          in_use.get("in_use", ""),
-        "Location Intended":        in_use.get("intended", ""),
-        "Location Vacancy Cause":   use.get("vacancy_cause", ""),
-        "Location Modifiers":       join_list(use.get("location_modifiers") or []),
-        "People Present":           base.get("people_present", ""),
-        "Displacement Count":       base.get("displacement_count", ""),
-        "Outcome Narrative":        base.get("outcome_narrative", ""),
         "Fire Location Type":       loc_det.get("type", ""),
         "Acres Burned (Incident)":  outside.get("acres_burned", ""),
         "Cause (Incident)":         outside.get("cause", ""),
-        "Violated Local Ordinance (Incident)": outside.get("violated_local_ordinance", ""),
-        "Water Supply":             fire.get("water_supply", ""),
         "Investigation Needed":     fire.get("investigation_needed", ""),
         "Investigation Types":      join_list(fire.get("investigation_types") or []),
         "Suppression Appliances":   join_list(fire.get("suppression_appliances") or []),
     })
-    for f in WEATHER_FIELDS:
-        row[f"Weather {f}"] = weather.get(f, "")
     return row
 
 
@@ -588,12 +570,7 @@ def analysis_columns(ia):
     row = {
         "IA NERIS ID":           ia.get("neris_id", ""),
         "IA Status":             (ia.get("incident_analysis_status") or {}).get("status", ""),
-        "IA Last Modified":      ia.get("last_modified", ""),
         "IA Incident Number":    base.get("incident_number", ""),
-        "IA Narrative":          base.get("narrative", ""),
-        "IA Medical Response":   base.get("medical_response", ""),
-        "IA Transport Impacted": base.get("transport_impacted", ""),
-        "IA Human Factors":      join_list(base.get("human_factors") or []),
     }
     for key, header in IA_OUTSIDE_FIRE_FIELDS:
         row[header] = join_list(of.get(key, ""))
@@ -660,8 +637,11 @@ def export_wildfire(incidents, analyses, dept_names, label, output_dir):
     df['Call Create'] = pd.to_datetime(df['Call Create'])
     df['Fire Under Control'] = pd.to_datetime(df['Fire Under Control'])
     df['Fire Knocked Down'] = pd.to_datetime(df['Fire Knocked Down'])
-    df['Containment datetime'] = pd.to_datetime(df.apply(lambda x: x['IA Wildfire End'] if pd.notnull(x['IA Wildfire End']) else (
-        x['Fire Under Control'] if pd.notnull(x['Fire Under Control']) else x['Fire Knocked Down']),axis = 1))
+    df['Dispatch Clear'] = pd.to_datetime(df['Dispatch Clear'],format="ISO8601")
+    df['Containment datetime'] = pd.to_datetime(df.apply(lambda x: x['IA Wildfire End'] if pd.notnull(x['IA Wildfire End']) else 
+        x['Fire Under Control'] if pd.notnull(x['Fire Under Control']) else 
+        x['Fire Knocked Down'] if pd.notnull(x['Fire Knocked Down']) else
+        x['Dispatch Clear'],axis = 1))
     df['InFORM Cause'] = df.apply(lambda x: "1" if "LIGHTNING" in x['Cause (Incident)'] else 
                               "2" if "BATTERY" in x['Cause (Incident)'] or "EQUIPMENT" in x['Cause (Incident)'] else
                               "3" if "SMOKING" in x['Cause (Incident)'] else
@@ -692,8 +672,8 @@ def export_wildfire(incidents, analyses, dept_names, label, output_dir):
     output_df['FireDiscoveryDate'] = df['Call Create'].dt.strftime('%m/%d/%Y')
     output_df['IncidentName'] = df['IA Wildfire Incident Name']
     output_df['FireDiscoveryTime'] = df['Call Create'].dt.strftime('%H%M')
-    output_df['FireContainementDate'] = df.apply(lambda x: x['Containment datetime'].dt.strftime('%m/%d/%Y') if pd.notnull(x['Containment datetime']) else "",axis = 1)
-    output_df['FireContainmentTime'] = df.apply(lambda x: x['Containment datetime'].dt.strftime('%H%M') if pd.notnull(x['Containment datetime']) else "",axis = 1)
+    output_df['FireContainementDate'] = df.apply(lambda x: x['Containment datetime'].strftime('%m/%d/%Y') if pd.notnull(x['Containment datetime']) else "",axis = 1)
+    output_df['FireContainmentTime'] = df.apply(lambda x: x['Containment datetime'].strftime('%H%M') if pd.notnull(x['Containment datetime']) else "",axis = 1)
     output_df['FireReportingAgencyUnitIdentifier'] = ""
     output_df['State'] = df['State']
     output_df['StateFIPS'] = ""
@@ -703,29 +683,30 @@ def export_wildfire(incidents, analyses, dept_names, label, output_dir):
     output_df['Longitude'] = df["X (Longitude)"]
     output_df['StatisticalCauseCode'] = df.apply(lambda x: x['IA InFORM Cause'] if x['IA InFORM Cause'] != "" else x['InFORM Cause'],axis = 1)
     output_df['OwnershipCode'] = ""
-    output_df['ResidencesThreatened'] = ""
-    output_df['ResidencesDestroyed'] = ""
-    output_df['OtherStructuresThreatened'] ="" 
-    output_df['OtherStructuresDestroyed'] = ""
+    output_df['ResidencesThreatened'] = df["ResidencesThreatened"]
+    output_df['ResidencesDestroyed'] = df["ResidencesDestroyed"]
+    output_df['OtherStructuresThreatened'] = df["OtherStructuresThreatened"]
+    output_df['OtherStructuresDestroyed'] = df["OtherStructuresDestroyed"]
     output_df['NumberInjuries'] = df["Nonfatal Injuries"]
     output_df['NumberFatalities'] = df["Fatal Injuries"]
     output_df['FinalFireAcreQuantity'] = df['Acres Burned (Incident)']
     output_df['DeleteFlag'] = ""
-    output_df['Internal Exposures'] = df['Internal Exposures']
-    output_df['External Exposures'] = df['External Exposures']
-    output_df['Threatened'] = df['Threatened']
-    output_df['Destroyed'] = df['Destroyed']
+    #output_df['FireDiscoveryDate'] = output_df['FireDiscoveryDate'].dt.tz_localize(None)
+    #output_df['FireDiscoveryTime'] = output_df['FireDiscoveryTime'].dt.tz_localize(None)
+    #output_df['FireContainementDate'] = output_df['FireContainementDate'].dt.tz_localize(None)
+    #output_df['FireContainmentTime'] = output_df['FireContainmentTime'].dt.tz_localize(None)
+
 
     #output_df = output_df.replace
     #df.to_csv(output_dir+"/test.csv")
 
-    headers = df.columns.to_list()
+    headers = output_df.columns.to_list()
     wb = Workbook()
     ws = wb.active
     ws.title = "Wildfire INFORM"
     ws.append(headers)
-    for row_num in range(len(df)):
-        ws.append(df.iloc[row_num].to_list())
+    for row_num in range(len(output_df)):
+        ws.append(output_df.iloc[row_num].to_list())
 
     #######
     ## End Cermet Block
