@@ -516,6 +516,20 @@ def incident_row(inc, dept_name):
     loc_det  = fire.get("location_detail") or {}
     outside  = loc_det if loc_det.get("type") == "OUTSIDE" else {}
     weather  = inc.get("weather") or {}
+    casualties = inc.get("casualty_rescues") or []
+    ff_casualties = [c.get("casualty") for c in casualties if c.get("type","")=="FF"]
+    exposures = inc.get("exposures") or []
+    ext_exp = [e for e in exposures if e.get("location_detail").get("item_type","")=="STRUCTURE"]
+    int_exp = [e for e in exposures if e.get("location_detail").get("type")=="INTERNAL_EXPOSURE"]
+    threatened = [e for e in int_exp if (
+        e.get("damage_type")=="NO_DAMAGE" or
+        e.get("damage_type")=="MINOR_DAMAGE" or 
+        e.get("damage_type")=="MODERATE_DAMAGE" or
+        e.get("damage_type")=="AFFECTED")]
+    destroyed = [e for e in int_exp if (
+            e.get("damage_type")=="INACCESSIBLE" or
+            e.get("damage_type")=="MAJOR_DAMAGE")]
+
 
     row = {
         "Incident NERIS ID":        inc.get("neris_id", ""),
@@ -524,6 +538,8 @@ def incident_row(inc, dept_name):
         "Incident Number":          base.get("incident_number", ""),
         "Dispatch Incident Number": dispatch.get("incident_number", ""),
         "Call Create":              dispatch.get("call_create", ""),
+        "Fire Under Control":       (dispatch.get("tactic_timestamps") or {}).get("fire_under_control",""),
+        "Fire Knocked Down":        (dispatch.get("tactic_timestamps") or {}).get("fire_knocked_down",""),
         "Incident Status":          (inc.get("incident_status") or {}).get("status", ""),
         "Last Modified":            inc.get("last_modified", ""),
         "Incident Type 1":          type_codes[0] if len(type_codes) > 0 else "",
@@ -531,6 +547,12 @@ def incident_row(inc, dept_name):
         "Incident Type 3":          type_codes[2] if len(type_codes) > 2 else "",
         "Primary Incident Type":    "||".join(t.get("type", "") for t in types if t.get("primary")),
         "Outside Fire Type(s)":     "||".join(c for c in type_codes if c.startswith(OUTSIDE_FIRE_PREFIX)),
+        "Nonfatal Injuries":        len([inj for inj in ff_casualties if inj.get("injury_or_noninjury").get("type") == "INJURED_NONFATAL"]),
+        "Fatal Injuries":           len([inj for inj in ff_casualties if inj.get("injury_or_noninjury").get("type") == "INJURED_FATAL"]),
+        "External Exposures":       len(ext_exp),
+        "Internal Exposures":       len(int_exp),
+        "Threatened":               len(threatened),
+        "Destroyed":                len(destroyed)
     }
     row.update(location_columns(inc))
     row.update({
@@ -603,6 +625,7 @@ def export_wildfire(incidents, analyses, dept_names, label, output_dir):
     from openpyxl import Workbook
     from openpyxl.styles import Font, PatternFill, Alignment
     from openpyxl.utils import get_column_letter
+    import pandas as pd
 
     by_incident = {}
     by_ia_id    = {}
@@ -624,13 +647,90 @@ def export_wildfire(incidents, analyses, dept_names, label, output_dir):
 
     headers = list(incident_row({}, "").keys()) + list(analysis_columns(None).keys())
 
+    #######
+    ## Cermet Additions
+    #######
+
+    df = pd.DataFrame(columns=headers)
+    for r in rows:
+        df = pd.concat([df,pd.DataFrame([[sanitize(r.get(h, "")) for h in headers]],columns=headers)],ignore_index = True)
+    df = df.copy()
+    df['Cause (Incident)'] = df['Cause (Incident)'].fillna("").astype("str")
+    df['IA Cause'] = df['IA Cause'].fillna("").astype("str")
+    df['Call Create'] = pd.to_datetime(df['Call Create'])
+    df['Fire Under Control'] = pd.to_datetime(df['Fire Under Control'])
+    df['Fire Knocked Down'] = pd.to_datetime(df['Fire Knocked Down'])
+    df['Containment datetime'] = pd.to_datetime(df.apply(lambda x: x['IA Wildfire End'] if pd.notnull(x['IA Wildfire End']) else (
+        x['Fire Under Control'] if pd.notnull(x['Fire Under Control']) else x['Fire Knocked Down']),axis = 1))
+    df['InFORM Cause'] = df.apply(lambda x: "1" if "LIGHTNING" in x['Cause (Incident)'] else 
+                              "2" if "BATTERY" in x['Cause (Incident)'] or "EQUIPMENT" in x['Cause (Incident)'] else
+                              "3" if "SMOKING" in x['Cause (Incident)'] else
+                              "4" if "RECREATION" in x['Cause (Incident)'] else
+                              "5" if "BURN" in x['Cause (Incident)'] else
+                              "6" if "RAILROAD" in x['Cause (Incident)'] else
+                              "7" if "INCENDIARY" in x['Cause (Incident)'] else
+                              "10" if "FIREARMS" in x['Cause (Incident)'] or "FIREWORKS" in x['Cause (Incident)'] else
+                              "11" if "POWER_GEN" in x['Cause (Incident)'] else
+                              "12" if "STRUCTURE" in x['Cause (Incident)'] else
+                              "9",axis = 1)
+    df['IA InFORM Cause'] = df.apply(lambda x: "" if x['IA Cause'] == "" else
+                              "1" if "LIGHTNING" in x['IA Cause'] else 
+                              "2" if "BATTERY" in x['IA Cause'] or "EQUIPMENT" in x['IA Cause'] else
+                              "3" if "SMOKING" in x['IA Cause'] else
+                              "4" if "RECREATION" in x['IA Cause'] else
+                              "5" if "BURN" in x['IA Cause'] else
+                              "6" if "RAILROAD" in x['IA Cause'] else
+                              "7" if "INCENDIARY" in x['IA Cause'] else
+                              "10" if "FIREARMS" in x['IA Cause'] or "FIREWORKS" in x['IA Cause'] else
+                              "11" if "POWER_GEN" in x['IA Cause'] else
+                              "12" if "STRUCTURE" in x['IA Cause'] else
+                              "9",axis = 1)
+
+
+    output_df = pd.DataFrame()
+    output_df['LocalIncidentID'] = df['Incident Number']
+    output_df['FireDiscoveryDate'] = df['Call Create'].dt.strftime('%m/%d/%Y')
+    output_df['IncidentName'] = df['IA Wildfire Incident Name']
+    output_df['FireDiscoveryTime'] = df['Call Create'].dt.strftime('%H%M')
+    output_df['FireContainementDate'] = df.apply(lambda x: x['Containment datetime'].dt.strftime('%m/%d/%Y') if pd.notnull(x['Containment datetime']) else "",axis = 1)
+    output_df['FireContainmentTime'] = df.apply(lambda x: x['Containment datetime'].dt.strftime('%H%M') if pd.notnull(x['Containment datetime']) else "",axis = 1)
+    output_df['FireReportingAgencyUnitIdentifier'] = ""
+    output_df['State'] = df['State']
+    output_df['StateFIPS'] = ""
+    output_df['FDID'] = ""
+    output_df['District'] = ""
+    output_df['Latitude'] = df["Y (Latitude)"]
+    output_df['Longitude'] = df["X (Longitude)"]
+    output_df['StatisticalCauseCode'] = df.apply(lambda x: x['IA InFORM Cause'] if x['IA InFORM Cause'] != "" else x['InFORM Cause'],axis = 1)
+    output_df['OwnershipCode'] = ""
+    output_df['ResidencesThreatened'] = ""
+    output_df['ResidencesDestroyed'] = ""
+    output_df['OtherStructuresThreatened'] ="" 
+    output_df['OtherStructuresDestroyed'] = ""
+    output_df['NumberInjuries'] = df["Nonfatal Injuries"]
+    output_df['NumberFatalities'] = df["Fatal Injuries"]
+    output_df['FinalFireAcreQuantity'] = df['Acres Burned (Incident)']
+    output_df['DeleteFlag'] = ""
+    output_df['Internal Exposures'] = df['Internal Exposures']
+    output_df['External Exposures'] = df['External Exposures']
+    output_df['Threatened'] = df['Threatened']
+    output_df['Destroyed'] = df['Destroyed']
+
+    #output_df = output_df.replace
+    #df.to_csv(output_dir+"/test.csv")
+
+    headers = df.columns.to_list()
     wb = Workbook()
     ws = wb.active
     ws.title = "Wildfire INFORM"
     ws.append(headers)
-    for r in rows:
-        ws.append([sanitize(r.get(h, "")) for h in headers])
+    for row_num in range(len(df)):
+        ws.append(df.iloc[row_num].to_list())
 
+    #######
+    ## End Cermet Block
+    #######
+    
     inc_fill = PatternFill(start_color="1F4E78", end_color="1F4E78", fill_type="solid")
     ia_fill  = PatternFill(start_color="BF5B04", end_color="BF5B04", fill_type="solid")
     font     = Font(color="FFFFFF", bold=True, size=11)
